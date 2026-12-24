@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Quick actions",
+    "description": "DSH plugin: Adds a quick-actions button to the session header: open the workspace in a terminal, run per-workspace commands, and edit them in a dedicated dialog."
+  }
+}
