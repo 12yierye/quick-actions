@@ -36,8 +36,8 @@ window.__ModuleLoader__.load({
     const NS = 'dsh.quickActions'
     /** Session-header seating hole owned by dsh-client-ui-conversation (list/session). */
     const SLOT_NAME = 'conversation.session.header.utilities'
-    /** Absolute plugin-private Connection RPC channel registered by the Host half. */
-    const ROUTE_PATH = '/dsh-quick-actions'
+    /** Absolute plugin-private Connection Fetch route registered by the Host half. */
+    const ROUTE_PATH = '/api/dsh-quick-actions'
     /** Fixed menu anchor gap and viewport clamp, in CSS pixels. */
     const MENU_GAP = 6
     const MENU_MARGIN = 8

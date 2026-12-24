@@ -1,8 +1,6 @@
 # Host half of the quick-actions bundle. The row id is also the settings form
-# namespace the browser half reads and writes through its own RPC channel.
-# `webServer` is required on this entry: the Connection RPC registry registers
-# its HTTP route through the calling plugin's web-server service.
+# namespace the browser half reads and writes through its authenticated Fetch route.
 - insert:
     - id: dsh-quick-actions
       name: dsh-quick-actions
-      inject: [connection, webServer, settings]
+      inject: [connection, settings]

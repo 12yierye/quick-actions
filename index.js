@@ -8,8 +8,8 @@
  *   restart) and lands in the profile's Cordis patch document — the same
  *   document every DSH setting persists to — while no Settings page is ever
  *   registered for it;
- * - one plugin-private browser route (`POST /dsh-quick-actions`, guarded by the
- *   composition's Connection service) that the browser half uses to read/save
+ * - one plugin-private browser route (`POST /api/dsh-quick-actions`, an exact
+ *   Connection-owned Fetch route) that the browser half uses to read/save
  *   that map and to launch a terminal at a workspace directory.
  *
  * Terminal windows are user-facing desktop launches: they run in the user's
@@ -32,10 +32,10 @@ import z from '@deepseek-ai/schemastery'
 export const name = 'dsh-quick-actions'
 
 /**
- * Hard dependencies: the Connection trust fence for the browser route, the web
- * server that route is registered on, and the settings form service.
+ * Hard dependencies: the Connection authenticated Fetch route registry and the
+ * settings form service.
  */
-export const inject = ['connection', 'webServer', 'settings']
+export const inject = ['connection', 'settings']
 
 /**
  * Per-workspace action map. The dict key is a durable workspace id, or
@@ -54,7 +54,7 @@ export const Config = z.object({
 const ENTRY_ID = 'dsh-quick-actions'
 
 /** Exact browser route the client half calls. */
-const ROUTE_PATH = '/dsh-quick-actions'
+const ROUTE_PATH = '/api/dsh-quick-actions'
 
 /** Request bodies are tiny JSON envelopes; anything larger is hostile. */
 const MAX_BODY_BYTES = 64 * 1024
@@ -504,36 +504,13 @@ function readWorkspaceActions(config, workspaceKey) {
 }
 
 /**
- * Write one JSON response for the browser route.
- * @param {import('node:http').ServerResponse} response - route response.
+ * Build one JSON response for the browser route.
  * @param {number} status - HTTP status code.
  * @param {unknown} payload - JSON-serializable body.
+ * @returns {Response} JSON response with caching disabled.
  */
-function sendJson(response, status, payload) {
-  response.statusCode = status
-  response.setHeader('content-type', 'application/json; charset=utf-8')
-  response.setHeader('cache-control', 'no-store')
-  response.end(JSON.stringify(payload))
-}
-
-/**
- * Collect a bounded request body as UTF-8 text, draining and refusing anything
- * past the ceiling.
- * @param {import('node:http').IncomingMessage} request - route request.
- * @returns {Promise<string | null>} body text, or null past the ceiling.
- */
-async function readBoundedBody(request) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.byteLength
-    if (size > MAX_BODY_BYTES) {
-      request.resume()
-      return null
-    }
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks, size).toString('utf8')
+function jsonResponse(status, payload) {
+  return Response.json(payload, { status, headers: { 'cache-control': 'no-store' } })
 }
 
 /**
@@ -610,62 +587,41 @@ async function dispatch(ctx, config, endpoint, payload) {
 }
 
 /**
- * Mount the browser route and the no-auto-page settings policy.
- *
- * The route is registered on this plugin's own `webServer` service and guarded
- * by `connection.requestRejection`, which is the shipped pattern for plugin
- * HTTP routes (the generic `connection.rpc.handle` registry resolves
- * `webServer` from the Connection provider's own context, not the caller's, so
- * it is not usable from a consumer plugin in this host generation).
+ * Mount the authenticated Fetch route and the no-auto-page settings policy.
  * @param {import('@deepseek-ai/cordis').Context} ctx - plugin context.
  * @param {unknown} config - live Config value; `.volatile()` fields read through `.get()`.
  */
 export function apply(ctx, config) {
   ctx.settings.configure({ auto: false }, ctx.fiber)
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
+  ctx.connection.fetch.register({
     path: ROUTE_PATH,
-    handler: async (request, response) => {
-      const rejection = ctx.connection.requestRejection(request)
-      if (rejection !== undefined) {
-        response.statusCode = rejection
-        response.end()
-        return
-      }
-      if (request.method !== 'POST') {
-        response.statusCode = 405
-        response.setHeader('allow', 'POST')
-        response.end()
-        return
-      }
-      const mediaType = String(request.headers['content-type']).split(';', 1)[0]?.trim().toLowerCase()
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const mediaType = (request.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase()
       if (mediaType !== 'application/json') {
-        sendJson(response, 415, { ok: false, error: { code: 'unsupported-media-type', message: 'content-type must be application/json', details: {} } })
-        return
+        return jsonResponse(415, { ok: false, error: { code: 'unsupported-media-type', message: 'content-type must be application/json', details: {} } })
       }
       let text
       try {
-        text = await readBoundedBody(request)
+        text = await request.text()
       } catch {
-        sendJson(response, 400, { ok: false, error: { code: 'bad-request', message: 'request body unreadable', details: {} } })
-        return
+        return jsonResponse(400, { ok: false, error: { code: 'bad-request', message: 'request body unreadable', details: {} } })
       }
-      if (text === null) {
-        sendJson(response, 413, { ok: false, error: { code: 'payload-too-large', message: 'request body is too large', details: {} } })
-        return
+      if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
+        return jsonResponse(413, { ok: false, error: { code: 'payload-too-large', message: 'request body is too large', details: {} } })
       }
       const envelope = parseRequestEnvelope(text)
       if (envelope === null) {
-        sendJson(response, 400, { ok: false, error: { code: 'bad-request', message: 'request body must be JSON with string "endpoint"', details: {} } })
-        return
+        return jsonResponse(400, { ok: false, error: { code: 'bad-request', message: 'request body must be JSON with string "endpoint"', details: {} } })
       }
       try {
-        sendJson(response, 200, await dispatch(ctx, config, envelope.endpoint, envelope.payload))
+        return jsonResponse(200, await dispatch(ctx, config, envelope.endpoint, envelope.payload))
       } catch (error) {
         const code = error instanceof QuickActionError ? error.code : 'failed'
         const message = error instanceof Error ? error.message : String(error)
-        sendJson(response, 200, fail(code, message))
+        return jsonResponse(200, fail(code, message))
       }
     },
-  }), 'dsh-quick-actions: browser route')
+  })
 }
